@@ -101,9 +101,15 @@ done_ok() { [ -n "$ISO" ] && echo "=== NEXT: review wt.sh diff $ISO --stat, then
 # ---- image: gemini only ----
 if [ "$LEVEL" = image ]; then
   gemini_ok || escalate "image needs gemini, which is in cooldown: $(cooldown_note)"
-  attempt gemini "image" && done_ok
-  gemini_down && escalate "gemini unavailable ($OC); cursor cannot generate images"
-  attempt gemini "image retry" --context "$(ctx)" && done_ok
+  IMG_T0="$STATE_DIR/.image-t0.$$"; touch "$IMG_T0"
+  # agy's image tool can only write to its artifact dir; an image there counts as done (no second, quota-burning generation)
+  brain_images() { find "${AGY_BRAIN_DIR:-$HOME/.gemini/antigravity-cli/brain}" -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) -newer "$IMG_T0" 2>/dev/null; }
+  attempt gemini "image" && { rm -f "$IMG_T0"; done_ok; }
+  A="$(brain_images)"; [ -n "$A" ] && { rm -f "$IMG_T0"; echo "IMAGE-ARTIFACTS (copy to the requested path):"; echo "$A"; done_ok; }
+  gemini_down && { rm -f "$IMG_T0"; escalate "gemini unavailable ($OC); cursor cannot generate images"; }
+  attempt gemini "image retry" --context "$(ctx)" && { rm -f "$IMG_T0"; done_ok; }
+  A="$(brain_images)"; rm -f "$IMG_T0"
+  [ -n "$A" ] && { echo "IMAGE-ARTIFACTS (copy to the requested path):"; echo "$A"; done_ok; }
   escalate "image generation failed twice"
 fi
 
