@@ -162,7 +162,7 @@ git clone https://github.com/<owner>/ai-orchestration-agents ~/ai-agents-src
 # Gemini — Antigravity CLI, Google account (quota depends on your Google account / Gemini subscription quota)
 curl -fsSL https://antigravity.google/cli/install.sh | bash
 agy            # open interactively once -> sign in with Google -> exit (Ctrl+C)
-agy models     # gemini-3.8-flash-* should be listed
+agy models     # gemini-4-hydrogen-* should be listed
 
 # Composer — Cursor CLI, Cursor account
 curl https://cursor.com/install -fsS | bash
@@ -364,10 +364,10 @@ Configured via `~/.config/ai-agents/env` (generated from template during install
 
 | Variable | Default | Notes |
 |---|---|---|
-| `GEMINI_MODEL_SIMPLE` | `gemini-3.8-flash-medium` | Available models via `agy models` |
-| `GEMINI_MODEL_NORMAL` / `_COMPLEX` | `gemini-3.8-flash-high` | |
-| `GEMINI_MODEL_IMAGE` | `gemini-3.8-flash-medium` | Chat model orchestrating the image generation tool |
-| `GEMINI_MODEL` | `gemini-3.8-flash-medium` | Used by `ask.sh` / `gemini.sh` |
+| `GEMINI_MODEL_SIMPLE` | `gemini-4-hydrogen-medium` | Available models via `agy models` |
+| `GEMINI_MODEL_NORMAL` / `_COMPLEX` | `gemini-4-hydrogen-high` | |
+| `GEMINI_MODEL_IMAGE` | `gemini-4-hydrogen-medium` | Chat model orchestrating the image generation tool |
+| `GEMINI_MODEL` | `gemini-4-hydrogen-medium` | Used by `ask.sh` / `gemini.sh` |
 | `FALLBACK_BACKEND` | `cursor` | `claude` (Claude Code CLI) \| `cursor` (Composer) \| `none` |
 | `CLAUDE_MODEL` | `sonnet` | `sonnet` / `opus` / `haiku` / full model id |
 | `DISABLE_CURSOR` | `0` | `1` = never use Cursor (a `cursor` fallback becomes `none`) |
