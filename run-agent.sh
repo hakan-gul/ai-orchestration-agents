@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Run one headless sub-agent (cursor | gemini | claude) and print a compact structured summary.
+# Run one headless sub-agent (cursor | gemini | claude | codex) and print a compact structured summary.
 # Full output stays in the run log dir; only the summary reaches the caller.
 #
-# Usage: run-agent.sh <cursor|gemini|claude> [options] "task"      (task "-" = read stdin)
+# Usage: run-agent.sh <cursor|gemini|claude|codex> [options] "task"      (task "-" = read stdin)
 #   gemini = Antigravity CLI "agy" (Google account) | cursor = Cursor CLI "agent" | claude = Claude Code CLI ($CLAUDE_MODEL)
+#   codex  = OpenAI Codex CLI "codex" ($CODEX_BIN; model $CODEX_MODEL, empty = codex default)
 #   -C DIR          workspace (default: cwd)
 #   -m MODEL        override model
 #   -t SECONDS      timeout (default 1200; ask mode 600)
@@ -20,7 +21,7 @@
 source "$(dirname "$0")/lib.sh"
 
 BACKEND="${1:-}"; shift || true
-case "$BACKEND" in cursor|gemini|claude) ;; *) die "backend must be cursor|gemini|claude";; esac
+case "$BACKEND" in cursor|gemini|claude|codex) ;; *) die "backend must be cursor|gemini|claude|codex";; esac
 
 WD="$PWD"; MODEL=""; TMO=""; TEST=""; CTX=""; ASK=0; SHELL_OK=0; TASK=""; SCOPE=""; ISO=""
 while [ $# -gt 0 ]; do
@@ -60,9 +61,20 @@ Read-only: do NOT modify any files. Answer concisely (max ~20 lines), cite paths
 else
   PROMPT="$PROMPT$(contract)"
 fi
+SUBAGENT_NOTE="You are a SUB-AGENT started by the ai-agents wrapper, not the orchestrator. Ignore any CLAUDE.md, memory or rule that tells you to delegate, orchestrate, or call delegate.sh / ask.sh / other agents: do the work yourself. Write your final report block in English."
+# codex has no system-prompt flag: the note goes at the top of the prompt
+[ "$BACKEND" = codex ] && PROMPT="${SUBAGENT_NOTE/CLAUDE.md/AGENTS.md} First do the actual work with your tools (read and edit the files, run commands); only when the work is really done, write the final report block. A report without the changes in place counts as a failure.
+
+$PROMPT"
 printf '%s\n' "$PROMPT" > "$RD/prompt.txt"
 
 # ---- build backend command ----
+# env for CLI sub-agents: drop the parent Claude Code session's env (nested-session guard, bridge sockets);
+# keep auth/config vars; mark the process as a sub-agent
+CLENV=(env)
+for _v in $(compgen -e | grep -E '^(CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|AI_AGENT|CLAUDE_CODE_(ENTRYPOINT|EXECPATH|SESSION_[A-Z_]*|CHILD_SESSION|MESSAGING_[A-Z_]*|BRIDGE_[A-Z_]*|ENVIRONMENT_KIND|WORKER_EPOCH))$'); do
+  CLENV+=(-u "$_v"); done
+CLENV+=(AI_AGENTS_SUBAGENT=1)
 if [ "$BACKEND" = cursor ]; then
   command -v agent >/dev/null || die "cursor 'agent' CLI not installed (run doctor.sh)"
   if [ -z "$MODEL" ]; then MODEL="$("$AGENTS_HOME/resolve-model.sh" cursor)" || die "cursor model resolve failed (logged in?)"; fi
@@ -72,17 +84,21 @@ elif [ "$BACKEND" = claude ]; then
   # Claude Code CLI (subscription login). Prompt goes in on stdin (--allowedTools is variadic).
   command -v claude >/dev/null || die "claude CLI not installed (run doctor.sh)"
   MODEL="${MODEL:-${CLAUDE_MODEL:-sonnet}}"
-  # drop the parent Claude Code session's env (nested-session guard, bridge sockets); keep auth/config vars
-  CLENV=(env)
-  for _v in $(compgen -e | grep -E '^(CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|AI_AGENT|CLAUDE_CODE_(ENTRYPOINT|EXECPATH|SESSION_[A-Z_]*|CHILD_SESSION|MESSAGING_[A-Z_]*|BRIDGE_[A-Z_]*|ENVIRONMENT_KIND|WORKER_EPOCH))$'); do
-    CLENV+=(-u "$_v"); done
-  CLENV+=(AI_AGENTS_SUBAGENT=1)
   CMD=("${CLENV[@]}" claude -p --output-format json --no-session-persistence --model "$MODEL"
-       --append-system-prompt "You are a SUB-AGENT started by the ai-agents wrapper, not the orchestrator. Ignore any CLAUDE.md, memory or rule that tells you to delegate, orchestrate, or call delegate.sh / ask.sh / other agents: do the work yourself. Write your final report block in English.")
+       --append-system-prompt "$SUBAGENT_NOTE")
   # root cannot use bypassPermissions: accept file edits, pre-allow tools explicitly
   if [ $ASK = 1 ]; then CMD+=(--permission-mode dontAsk --allowedTools "Read Grep Glob")
   else CMD+=(--permission-mode acceptEdits --allowedTools "Read Edit Write Glob Grep Bash"
              --disallowedTools "Bash(git push:*) Bash(rsync:*) Bash(systemctl:*) Bash(pm2:*) Bash(service:*)"); fi
+elif [ "$BACKEND" = codex ]; then
+  # OpenAI Codex CLI. Prompt goes in on stdin ("-"); the final message is written to last.txt.
+  CX="${CODEX_BIN:-codex}"
+  command -v "$CX" >/dev/null || die "codex CLI not installed (set CODEX_BIN or run doctor.sh)"
+  MODEL="${MODEL:-${CODEX_MODEL:-}}"
+  if [ $ASK = 1 ]; then SB=read-only; else SB=workspace-write; fi   # workspace-write already allows commands
+  CMD=("${CLENV[@]}" "$CX" exec --skip-git-repo-check -C "$WD" --sandbox "$SB" --json --output-last-message "$RD/last.txt")
+  [ -n "$MODEL" ] && CMD+=(-m "$MODEL") || MODEL=default
+  CMD+=(-)
 else
   # Gemini via Antigravity CLI (Google account). Legacy gemini CLI only if GEMINI_CLI=gemini.
   MODEL="${MODEL:-$GEMINI_MODEL}"
@@ -111,7 +127,7 @@ touch "$RD/.start"; START=$(date +%s)
 # Run in the background so watchdog.sh can kill servers the agent started in the foreground (they block it forever).
 if [ "$BACKEND" = cursor ]; then
   (cd "$WD" && exec timeout "$TMO" "${CMD[@]}" "$PROMPT") >"$RD/raw.json" 2>"$RD/stderr.log" </dev/null &
-elif [ "$BACKEND" = claude ]; then
+elif [ "$BACKEND" = claude ] || [ "$BACKEND" = codex ]; then
   (cd "$WD" && exec timeout "$TMO" "${CMD[@]}") >"$RD/raw.json" 2>"$RD/stderr.log" <"$RD/prompt.txt" &
 else
   (cd "$WD" && exec timeout "$TMO" "${CMD[@]}" -p "$PROMPT") >"$RD/raw.json" 2>"$RD/stderr.log" </dev/null &
@@ -131,24 +147,25 @@ kill "$WDPID" 2>/dev/null
 done
 [ -s "$RD/watchdog.log" ] && WATCHDOG_NOTE="$(tail -3 "$RD/watchdog.log" | cut -c1-200 | tr '\n' ';')"
 DUR=$(( $(date +%s) - START ))
-extract_result "$BACKEND" "$RD/raw.json" > "$RD/result.txt"
+extract_result "$BACKEND" "$RD/raw.json" "$RD/last.txt" > "$RD/result.txt"
 
 # ---- infra classification (quota / auth) ----
 INFRA=""
 if [ $RC -ne 0 ] && [ $RC -ne 124 ]; then INFRA="$(infra_reason "$BACKEND" "$RD/stderr.log" "$RD/raw.json")"
-elif [ $RC -eq 0 ] && grep -q 'STATUS: failed' "$RD/result.txt"; then
+elif [ $RC -eq 0 ] && [ "$BACKEND" != codex ] && grep -q 'STATUS: failed' "$RD/result.txt"; then
   # some CLIs exit 0 but report a quota/auth error in the JSON
   INFRA="$(infra_reason "$BACKEND" /dev/null "$RD/result.txt")"
 fi
 QUOTA=""
 if [ "$INFRA" = quota ]; then
-  T="$(cat "$RD/stderr.log" "$RD/raw.json" 2>/dev/null | tail -c 20000)"
-  if echo "$T" | grep -q 'exhausted your daily quota'; then QUOTA="daily quota exhausted"; CD=360
+  T="$(error_text "$BACKEND" "$RD/stderr.log" "$RD/raw.json")"
+  if [ "$BACKEND" = codex ] && echo "$T" | grep -qiE 'usage.limit'; then QUOTA="usage limit"; CD=360   # ChatGPT plan limits
+  elif echo "$T" | grep -q 'exhausted your daily quota'; then QUOTA="daily quota exhausted"; CD=360
   elif echo "$T" | grep -qE 'status: 503|high demand'; then QUOTA="model overloaded (503)"; CD=15
   else QUOTA="rate/usage limit"; CD=10; fi
   [ "$BACKEND" = claude ] && [ "$QUOTA" = "rate/usage limit" ] && CD=60   # Claude subscription limits reset in hours
   # cooldown so delegate.sh / ask.sh skip this backend for a while
-  case "$BACKEND" in gemini|claude) echo "$(( $(date +%s) + CD*60 )) $QUOTA" > "$STATE_DIR/$BACKEND-cooldown";; esac
+  case "$BACKEND" in gemini|claude|codex) echo "$(( $(date +%s) + CD*60 )) $QUOTA" > "$STATE_DIR/$BACKEND-cooldown";; esac
 fi
 
 # ---- ask mode: just return a capped answer ----
@@ -156,7 +173,8 @@ if [ $ASK = 1 ]; then
   echo "RUN: $RID ($BACKEND/$MODEL, ${DUR}s, rc=$RC)"
   if [ $RC -ne 0 ]; then
     echo "STATUS: failed"; echo "OUTCOME: ${INFRA:-cli_failure}"
-    echo "ERROR: ${QUOTA:-$(grep -vE '^\s+at ' "$RD/stderr.log" | tail -c 400 | tr '\n' ' ')}"; exit 1
+    ERRF="$RD/stderr.log"; [ "$BACKEND" = codex ] && [ -s "$RD/result.txt" ] && ERRF="$RD/result.txt"
+    echo "ERROR: ${QUOTA:-$(grep -vE '^\s+at ' "$ERRF" | tail -c 400 | tr '\n' ' ')}"; exit 1
   fi
   head -c 3000 "$RD/result.txt"; [ "$(wc -c < "$RD/result.txt")" -gt 3000 ] && echo "… (truncated, full: $RD/result.txt)"
   exit 0

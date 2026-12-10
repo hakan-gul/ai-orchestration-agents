@@ -30,10 +30,21 @@ fi
 
 die() { echo "ERROR: $*" >&2; exit 2; }
 
-# Fallback backend after Gemini: cursor | claude | none
-FB="${FALLBACK_BACKEND:-cursor}"
-[ "$FB" = cursor ] && [ "${DISABLE_CURSOR:-0}" = 1 ] && FB=none
-case "$FB" in cursor|claude|none) ;; *) echo "WARN: FALLBACK_BACKEND=$FB unknown, using none" >&2; FB=none;; esac
+# Fallback chain after Gemini: ordered list of cursor | codex | claude (space or comma separated), or none.
+# FB = normalized space-separated chain, "none" when empty.
+FB=""
+read -ra _fb <<<"$(printf %s "${FALLBACK_BACKEND:-cursor}" | tr ',\n' '  ')"
+for _b in "${_fb[@]}"; do
+  case "$_b" in
+    cursor) [ "${DISABLE_CURSOR:-0}" = 1 ] && continue;;
+    codex|claude) ;;
+    none) continue;;
+    *) echo "WARN: FALLBACK_BACKEND entry '$_b' unknown, ignored" >&2; continue;;
+  esac
+  case " $FB " in *" $_b "*) ;; *) FB="${FB:+$FB }$_b";; esac
+done
+FB="${FB:-none}"
+in_chain() { case " $FB " in *" $1 "*) return 0;; esac; return 1; }
 
 # Sub-agents must never orchestrate (a claude sub-agent reads the same CLAUDE.md that tells it to delegate)
 no_nested() { [ "${AI_AGENTS_SUBAGENT:-0}" = 1 ] || return 0
@@ -102,8 +113,39 @@ UNRESOLVED: <open issues / assumptions, or "none">
 EOF
 }
 
+# codex --json stdout is a JSONL event stream that also carries agent messages and command output.
+# Print only the error events (and non-JSON lines), so that text the agent merely read is never classified.
+codex_errors() {  # $1=raw jsonl
+  python3 - "$1" <<'PY'
+import json, sys
+try: lines = open(sys.argv[1], errors="replace").read().splitlines()
+except OSError: sys.exit(0)
+for line in lines:
+    try: ev = json.loads(line)
+    except Exception: ev = None
+    if not isinstance(ev, dict):
+        print(line); continue
+    item = ev.get("item") if isinstance(ev.get("item"), dict) else {}
+    if ev.get("type") in ("error", "turn.failed"): print(json.dumps(ev.get("error") or ev.get("message") or ev))
+    elif item.get("type") == "error": print(json.dumps(item.get("message") or item))
+PY
+}
+
+# Log text used to classify infra errors   $1=backend $2=stderr $3=raw
+error_text() {
+  if [ "$1" = codex ]; then { cat "$2" 2>/dev/null; codex_errors "$3"; } | tail -c 20000
+  else cat "$2" "$3" 2>/dev/null | tail -c 20000; fi
+}
+
 # Extract final text from backend JSON output -> stdout
-extract_result() {  # $1=backend $2=json file
+extract_result() {  # $1=backend $2=json file $3=codex --output-last-message file
+  if [ "$1" = codex ]; then
+    if [ -s "$3" ]; then cat "$3"; return; fi
+    # no final message: report the error without a STATUS line, so a non-zero exit stays cli_failure
+    local e; e="$(codex_errors "$2" | tail -c 500 | tr '\n' ' ')"
+    [ -n "$e" ] && echo "SUMMARY: agent error: $e"
+    return 0
+  fi
   python3 - "$1" "$2" <<'PY'
 import json, sys
 backend, path = sys.argv[1], sys.argv[2]
@@ -167,8 +209,9 @@ for f in sys.stdin.read().splitlines():
 
 # Classify a non-zero agent exit from its logs: quota | auth | "" (unknown)   $1=backend $2=stderr $3=raw
 infra_reason() {
-  local t; t="$(cat "$2" "$3" 2>/dev/null | tail -c 20000)"
-  if echo "$t" | grep -qiE 'exhausted your daily quota|exceeded your current quota|RESOURCE_EXHAUSTED|status: 429|rate.?limit|usage limit|out of (credits|requests)|quota (exceeded|reached)|hit your (usage|limit)|limit reached|overloaded_error|status: 503|high demand'; then echo quota
-  elif echo "$t" | grep -qiE 'not logged in|log ?in required|please (log|sign) ?in|unauthenticated|authentication (failed|required)|invalid (api key|credentials)|status: 401|IneligibleTier'; then echo auth
+  local t; t="$(error_text "$1" "$2" "$3")"
+  if [ "$1" = codex ] && echo "$t" | grep -qiE 'usage_limit_reached|too many requests|\b429\b'; then echo quota
+  elif echo "$t" | grep -qiE 'exhausted your daily quota|exceeded your current quota|RESOURCE_EXHAUSTED|status: 429|rate.?limit|usage limit|out of (credits|requests)|quota (exceeded|reached)|hit your (usage|limit)|limit reached|overloaded_error|status: 503|high demand'; then echo quota
+  elif echo "$t" | grep -qiE 'not logged in|log ?in required|please (log|sign) ?in|unauthenticated|authentication (failed|required)|invalid (api key|credentials)|status: 401|401 unauthorized|IneligibleTier'; then echo auth
   fi
 }

@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -e
+mode="${STUB_CODEX:-success}"
+if [ "${1:-}" = login ]; then
+  [ "$mode" = auth ] && { echo "Not logged in" >&2; exit 1; }
+  echo "Logged in using ChatGPT"; exit 0
+fi
+[ "${1:-}" = exec ] || { echo "unexpected command: $*" >&2; exit 1; }
+out=""; prev=""
+for a in "$@"; do [ "$prev" = --output-last-message ] && out="$a"; prev="$a"; done
+[ -n "$out" ] || { echo "--output-last-message missing" >&2; exit 1; }
+[ -n "$(cat)" ] || { echo "no prompt on stdin" >&2; exit 1; }
+[ "${AI_AGENTS_SUBAGENT:-}" = 1 ] || { echo "AI_AGENTS_SUBAGENT not set" >&2; exit 1; }
+[ -z "${CLAUDECODE:-}" ] || { echo "parent CLAUDECODE leaked" >&2; exit 1; }
+
+case "$mode" in
+  quota)
+    echo '{"type":"turn.failed","error":{"message":"You have hit your usage limit. Try again later."}}'
+    exit 1
+    ;;
+  ratelimit)
+    echo '{"type":"error","message":"429 Too Many Requests"}'
+    exit 1
+    ;;
+  auth)
+    echo "Not logged in" >&2
+    exit 1
+    ;;
+  crash) # the agent merely read text about limits before the CLI died
+    echo '{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"usage limit, 429, not logged in"}}'
+    exit 1
+    ;;
+  fail)
+    block=$(printf "STATUS: failed\nSUMMARY: stub failed on rate limit code\nTESTS: not run\nUNRESOLVED: none")
+    ;;
+  *) # success
+    mkdir -p src
+    echo "in scope" > src/in.txt
+    echo "module.exports=1" > code.js
+    block=$(printf "STATUS: success\nSUMMARY: stub codex success\nTESTS: not run\nUNRESOLVED: none")
+    ;;
+esac
+
+printf '%s\n' "$block" > "$out"
+echo '{"type":"turn.completed"}'
+exit 0

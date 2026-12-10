@@ -7,7 +7,10 @@
 : "${GEMINI_MODEL_COMPLEX:=gemini-4-hydrogen-high}"
 : "${GEMINI_MODEL_IMAGE:=gemini-4-hydrogen-medium}"    # image tool is the same; the chat model only drives it
 : "${CURSOR_MODEL:=}"      # empty = auto-detect newest "composer*" model
-# Fallback when Gemini is out of quota / fails: cursor (Composer) | claude (Claude Code CLI) | none
-# DISABLE_CURSOR=1 (legacy) turns a "cursor" fallback into "none".
+# Fallback when Gemini is out of quota / fails: cursor (Composer) | codex (OpenAI Codex CLI) | claude (Claude Code CLI) | none
+# May be an ordered chain, space or comma separated: "codex claude" = Gemini -> Codex -> Claude.
+# DISABLE_CURSOR=1 (legacy) removes "cursor" from the chain.
 : "${FALLBACK_BACKEND:=cursor}"
 : "${CLAUDE_MODEL:=sonnet}"   # claude backend model: sonnet | opus | haiku | full model id
+: "${CODEX_BIN:=codex}"       # codex backend binary (name on PATH or absolute path)
+: "${CODEX_MODEL:=}"          # empty = codex picks its default model

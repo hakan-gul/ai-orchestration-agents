@@ -18,11 +18,12 @@ mkdir -p "$AI_AGENTS_STATE" "$AI_AGENTS_STUB_BIN"
 cp "$D/tests/stubs/agy" "$AI_AGENTS_STUB_BIN/agy"
 cp "$D/tests/stubs/agent" "$AI_AGENTS_STUB_BIN/agent"
 cp "$D/tests/stubs/claude" "$AI_AGENTS_STUB_BIN/claude"
-chmod +x "$AI_AGENTS_STUB_BIN/agy" "$AI_AGENTS_STUB_BIN/agent" "$AI_AGENTS_STUB_BIN/claude"
-chmod +x "$D/tests/stubs/agy" "$D/tests/stubs/agent" "$D/tests/stubs/claude" 2>/dev/null || true
+cp "$D/tests/stubs/codex" "$AI_AGENTS_STUB_BIN/codex"
+chmod +x "$AI_AGENTS_STUB_BIN/agy" "$AI_AGENTS_STUB_BIN/agent" "$AI_AGENTS_STUB_BIN/claude" "$AI_AGENTS_STUB_BIN/codex"
+chmod +x "$D/tests/stubs/agy" "$D/tests/stubs/agent" "$D/tests/stubs/claude" "$D/tests/stubs/codex" 2>/dev/null || true
 # a parent Claude Code session must not leak into claude sub-agents
 export CLAUDECODE=1
-unset FALLBACK_BACKEND DISABLE_CURSOR AI_AGENTS_SUBAGENT
+unset FALLBACK_BACKEND DISABLE_CURSOR AI_AGENTS_SUBAGENT CODEX_BIN CODEX_MODEL
 
 export PATH="$AI_AGENTS_STUB_BIN:$PATH"
 
@@ -371,6 +372,89 @@ test_18() {
   return 0
 }
 
+clear_cooldowns() {
+  local b
+  for b in gemini codex claude; do echo "0 cleared" > "${AI_AGENTS_STATE:?}/$b-cooldown"; done   # expired = no cooldown
+}
+has_cooldown() { [ "$(cut -d' ' -f1 "$AI_AGENTS_STATE/$1-cooldown")" -gt "$(date +%s)" ]; }
+# headers of all attempts, e.g. "gemini codex claude"
+attempts() { echo "$1" | sed -nE 's/^=== \[[0-9]+: .*\] ([a-z]+) ===$/\1/p' | tr '\n' ' ' | sed 's/ $//'; }
+# $1=name $2=expected exit $3=expected attempts, rest: env assignments ; sets OUT
+chain_run() {
+  local ws="$TMPDIR/$1" want_rc="$2" want="$3" rc; shift 3
+  mkdir -p "$ws"
+  OUT="$(env "$@" "$D/delegate.sh" simple -C "$ws" "task" 2>&1)"; rc=$?
+  [ $rc -eq "$want_rc" ] || { echo "exit $rc, expected $want_rc: $OUT"; return 1; }
+  [ "$(attempts "$OUT")" = "$want" ] || { echo "attempts '$(attempts "$OUT")', expected '$want': $OUT"; return 1; }
+}
+cooldown_minutes() { echo $(( ($(cut -d' ' -f1 "$AI_AGENTS_STATE/$1-cooldown") - $(date +%s) + 30) / 60 )); }
+
+# 19 codex backend success (direct wrapper)
+test_19() {
+  local ws="$TMPDIR/ws19" out rc; mkdir -p "$ws"; clear_cooldowns
+  out="$("$D/codex.sh" -C "$ws" "task 19" 2>&1)"; rc=$?
+  [ $rc -eq 0 ] || { echo "codex.sh exited $rc: $out"; return 1; }
+  echo "$out" | grep -q "OUTCOME: success" && echo "$out" | grep -q "stub codex success" || { echo "bad summary: $out"; return 1; }
+  [ -f "$ws/code.js" ] || { echo "code.js missing"; return 1; }
+}
+
+# 20 chain: codex quota -> claude, codex cooldown 360 min; next run skips codex
+test_20() {
+  clear_cooldowns
+  chain_run ws20 0 "gemini codex claude" FALLBACK_BACKEND="codex claude" STUB_GEMINI=quota STUB_CODEX=quota || return 1
+  has_cooldown codex || { echo "codex cooldown missing"; return 1; }
+  [ "$(cooldown_minutes codex)" = 360 ] || { echo "cooldown $(cooldown_minutes codex)m, expected 360"; return 1; }
+  chain_run ws20b 0 "claude" FALLBACK_BACKEND="codex,claude" STUB_CODEX=success || return 1
+  clear_cooldowns
+  chain_run ws20c 0 "gemini codex claude" FALLBACK_BACKEND="codex claude" STUB_GEMINI=quota STUB_CODEX=ratelimit || return 1
+  [ "$(cooldown_minutes codex)" = 10 ] || { echo "cooldown $(cooldown_minutes codex)m, expected 10"; return 1; }
+}
+
+# 21 chain: gemini fails -> codex fails -> claude
+test_21() {
+  clear_cooldowns
+  chain_run ws21 0 "gemini codex claude" FALLBACK_BACKEND="codex claude" STUB_GEMINI=fail STUB_CODEX=fail || return 1
+  # max 3 counted attempts
+  chain_run ws21b 3 "gemini codex claude" FALLBACK_BACKEND="codex claude" STUB_GEMINI=fail STUB_CODEX=fail STUB_CLAUDE=fail || return 1
+  has_cooldown codex && { echo "normal failure mentioning rate limit set a cooldown"; return 1; }
+  return 0
+}
+
+# 22 chain: auth / CLI failures are not counted; the last usable backend gets one retry
+test_22() {
+  clear_cooldowns
+  chain_run ws22 0 "gemini codex claude" FALLBACK_BACKEND="codex claude" STUB_GEMINI=quota STUB_CODEX=auth || return 1
+  echo "$OUT" | grep -q "OUTCOME: auth_failure" || { echo "auth_failure missing: $OUT"; return 1; }
+  clear_cooldowns
+  chain_run ws22b 3 "gemini codex claude claude" FALLBACK_BACKEND="codex claude" STUB_GEMINI=quota STUB_CODEX=crash STUB_CLAUDE=fail || return 1
+  echo "$OUT" | grep -q "OUTCOME: cli_failure" || { echo "cli_failure missing: $OUT"; return 1; }
+  has_cooldown codex && { echo "command output was classified as quota"; return 1; }
+  clear_cooldowns
+  chain_run ws22c 3 "gemini codex claude codex" FALLBACK_BACKEND="codex claude" STUB_GEMINI=quota STUB_CODEX=fail STUB_CLAUDE=quota || return 1
+  clear_cooldowns
+  # a missing CLI dies before running: it is skipped without an INFRA exit
+  chain_run ws22d 0 "gemini codex claude" FALLBACK_BACKEND="codex claude" CODEX_BIN=/nonexistent/codex STUB_GEMINI=fail || return 1
+}
+
+# 23 single-value FALLBACK_BACKEND=claude: fallback + retry, as before
+test_23() {
+  clear_cooldowns
+  chain_run ws23 3 "gemini claude claude" FALLBACK_BACKEND=claude STUB_GEMINI=quota STUB_CLAUDE=fail || return 1
+  echo "$OUT" | grep -q "claude retry\] claude ===" || { echo "retry header missing: $OUT"; return 1; }
+  clear_cooldowns
+  chain_run ws23b 3 "gemini claude" FALLBACK_BACKEND=claude STUB_GEMINI=fail STUB_CLAUDE=fail || return 1
+}
+
+# 24 ask.sh walks the chain; DISABLE_CURSOR removes cursor from it
+test_24() {
+  local out rc; mkdir -p "$TMPDIR/ws24"; clear_cooldowns
+  out="$(DISABLE_CURSOR=1 FALLBACK_BACKEND="cursor codex claude" STUB_GEMINI=quota STUB_CODEX=quota "$D/ask.sh" -C "$TMPDIR/ws24" "q" 2>&1)"; rc=$?
+  [ $rc -eq 0 ] || { echo "ask.sh exited $rc: $out"; return 1; }
+  echo "$out" | grep -q "retrying with codex" && echo "$out" | grep -q "retrying with claude" || { echo "chain not walked: $out"; return 1; }
+  echo "$out" | grep -q "cursor" && { echo "cursor used although disabled: $out"; return 1; }
+  return 0
+}
+
 run_test "1 gemini success" test_1
 run_test "2 gemini quota" test_2
 run_test "3 active cooldown" test_3
@@ -389,6 +473,12 @@ run_test "15 claude quota escalates" test_15
 run_test "16 claude fallback on failure / --backend cursor" test_16
 run_test "17 no nested orchestration" test_17
 run_test "18 caller env beats env file" test_18
+run_test "19 codex backend success" test_19
+run_test "20 chain codex quota -> claude, cooldown" test_20
+run_test "21 chain gemini fail -> codex -> claude" test_21
+run_test "22 chain infra failures / retry" test_22
+run_test "23 single fallback unchanged" test_23
+run_test "24 ask.sh chain" test_24
 
 echo "$PASSED passed, $FAILED failed"
 [ "$FAILED" -eq 0 ] || exit 1

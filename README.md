@@ -28,6 +28,7 @@ UNRESOLVED: none
 ## Features
 
 - **Gemini first, then a fallback of your choice.** Every level (`simple`, `normal`, `complex`) starts on Gemini. On quota, auth or CLI errors the task moves to the fallback backend — Claude Code CLI with Sonnet (`FALLBACK_BACKEND=claude`) or Cursor Composer (`cursor`, default) — and a cooldown is recorded so later tasks skip Gemini for a while. A normal failure is retried on the fallback together with the full failure report. `none` keeps everything on Gemini.
+- **Codex and fallback chains.** The OpenAI Codex CLI is available as the `codex` backend, and `FALLBACK_BACKEND` may be an ordered list (space or comma separated): `FALLBACK_BACKEND="codex claude"` routes Gemini → Codex → Claude. Each backend gets one attempt; backends in cooldown are skipped; quota, auth and CLI failures move on without counting; when the chain is used up the last usable backend gets one retry. At most 3 counted attempts (Gemini included), then escalate. Settings: `CODEX_BIN` (default `codex` on `PATH`), `CODEX_MODEL` (default: Codex's own choice).
 - **Image generation.** The `image` level uses Gemini's image tool. It has no fallback, because the other CLIs can't generate images.
 - **The wrapper runs your tests, not the agent.** With `--test "<cmd>"`, a failed test sets `OUTCOME: test_failure` and puts every error line in the summary. Logs up to 60 lines are included in full; longer logs are reduced to their error blocks with per-file counts. A passing test shows its counts and flags `NO TESTS RAN`.
 - **Outcome taxonomy.** `success`, `partial`, `agent_failure`, `test_failure`, `scope_violation`, `timeout`, `quota`, `auth_failure`, `cli_failure`.
@@ -42,7 +43,7 @@ UNRESOLVED: none
 - Linux, macOS (with Homebrew GNU tools) or Windows via **WSL2**
 - bash ≥ 4, git, python3, rsync, flock
 - [Antigravity CLI](https://antigravity.google) (`agy`), logged in with a Google account
-- One fallback (optional): [Claude Code](https://claude.com/claude-code) (`claude`, logged in with a Claude account) or [Cursor CLI](https://cursor.com/cli) (`agent`, Cursor account)
+- Fallbacks (optional): [Codex CLI](https://github.com/openai/codex) (`codex`, logged in with `codex login`), [Claude Code](https://claude.com/claude-code) (`claude`, logged in with a Claude account) or [Cursor CLI](https://cursor.com/cli) (`agent`, Cursor account)
 
 ## Quick start
 
@@ -55,7 +56,7 @@ cd ~/ai-agents-src
 ~/.ai-agents/doctor.sh && bash ~/.ai-agents/tests/run.sh
 ```
 
-`--claude-global` adds the orchestration rules to `~/.claude/CLAUDE.md`, so every Claude Code session orchestrates. `--project DIR --cursor` writes `.cursor/rules/ai-orchestration.mdc` for Cursor instead. `--fallback claude|cursor|none` writes `FALLBACK_BACKEND` to `~/.config/ai-agents/env`.
+`--claude-global` adds the orchestration rules to `~/.claude/CLAUDE.md`, so every Claude Code session orchestrates. `--project DIR --cursor` writes `.cursor/rules/ai-orchestration.mdc` for Cursor instead. `--fallback claude|cursor|none` writes `FALLBACK_BACKEND` to `~/.config/ai-agents/env`; for `codex` or a chain, edit that line yourself.
 
 ## Usage
 

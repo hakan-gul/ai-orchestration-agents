@@ -21,7 +21,7 @@ deps() {
 }
 if [ "${1:-}" = --deps ]; then deps; exit $?; fi
 deps || ok=0
-if [ "$FB" = cursor ]; then
+if in_chain cursor; then
 if command -v agent >/dev/null; then
   echo "cursor: installed $(agent --version 2>/dev/null)"
   if agent status 2>&1 | grep -qi 'not logged in' && [ -z "$CURSOR_API_KEY" ]; then
@@ -32,12 +32,24 @@ if command -v agent >/dev/null; then
 else echo "cursor: MISSING -> curl https://cursor.com/install -fsS | bash"; ok=0; fi
 fi
 
-if [ "$FB" = claude ]; then
+if in_chain claude; then
   if command -v claude >/dev/null; then
     echo "claude: installed $(claude --version 2>/dev/null), model=$CLAUDE_MODEL"
     R="$(cd /tmp && echo 'Reply with exactly: pong' | timeout 120 "$AGENTS_HOME/run-agent.sh" claude --ask - 2>&1)"
     echo "$R" | grep -qi pong && echo "claude: auth ok" || { echo "claude: call failed -> run 'claude' once interactively and /login: $(echo "$R" | tail -c 250 | tr '\n' ' ')"; ok=0; }
   else echo "claude: MISSING -> curl -fsSL https://claude.ai/install.sh | bash   (then: claude, /login)"; ok=0; fi
+fi
+
+CX="${CODEX_BIN:-codex}"
+if command -v "$CX" >/dev/null; then
+  echo "codex: installed $("$CX" --version 2>/dev/null), model=${CODEX_MODEL:-default}"
+  R="$(timeout 60 "$CX" login status 2>&1)"; RRC=$?
+  if [ $RRC = 0 ] && ! echo "$R" | grep -qi 'not logged in'; then echo "codex: auth ok"
+  else
+    echo "codex: NOT AUTHENTICATED -> run: $CX login"
+    in_chain codex && ok=0
+  fi
+elif in_chain codex; then echo "codex: MISSING ($CX) -> npm install -g @openai/codex   (or set CODEX_BIN; then: codex login)"; ok=0
 fi
 
 if [ "$GEMINI_CLI" = agy ]; then
@@ -52,8 +64,10 @@ fi
 CDF="$STATE_DIR/gemini-cooldown"
 [ -f "$CDF" ] && [ "$(cut -d' ' -f1 "$CDF")" -gt "$(date +%s)" ] && echo "gemini: COOLDOWN until $(date -d @"$(cut -d' ' -f1 "$CDF")" +%H:%M) ($(cut -d' ' -f2- "$CDF")) -> code tasks go to $FB, image tasks escalate"
 echo "routing: simple=$GEMINI_MODEL_SIMPLE normal=$GEMINI_MODEL_NORMAL complex=$GEMINI_MODEL_COMPLEX image=$GEMINI_MODEL_IMAGE (gemini first, fallback: $FB)"
-CCF="$STATE_DIR/claude-cooldown"
-[ -f "$CCF" ] && [ "$(cut -d' ' -f1 "$CCF")" -gt "$(date +%s)" ] && echo "claude: COOLDOWN until $(date -d @"$(cut -d' ' -f1 "$CCF")" +%H:%M) ($(cut -d' ' -f2- "$CCF"))"
+for b in codex claude; do
+  CCF="$STATE_DIR/$b-cooldown"
+  [ -f "$CCF" ] && [ "$(cut -d' ' -f1 "$CCF")" -gt "$(date +%s)" ] && echo "$b: COOLDOWN until $(date -d @"$(cut -d' ' -f1 "$CCF")" +%H:%M) ($(cut -d' ' -f2- "$CCF"))"
+done
 NWT=$(ls "$STATE_DIR"/worktrees/*.meta 2>/dev/null | wc -l)
 [ "$NWT" -gt 0 ] && echo "worktrees: $NWT open (scripts/agents/wt.sh list) — apply or discard finished ones"
 [ $ok = 1 ] && echo "doctor: ALL OK" || { echo "doctor: PROBLEMS FOUND"; exit 1; }

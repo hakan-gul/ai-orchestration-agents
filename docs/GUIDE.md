@@ -368,8 +368,10 @@ Configured via `~/.config/ai-agents/env` (generated from template during install
 | `GEMINI_MODEL_NORMAL` / `_COMPLEX` | `gemini-4-hydrogen-high` | |
 | `GEMINI_MODEL_IMAGE` | `gemini-4-hydrogen-medium` | Chat model orchestrating the image generation tool |
 | `GEMINI_MODEL` | `gemini-4-hydrogen-medium` | Used by `ask.sh` / `gemini.sh` |
-| `FALLBACK_BACKEND` | `cursor` | `claude` (Claude Code CLI) \| `cursor` (Composer) \| `none` |
+| `FALLBACK_BACKEND` | `cursor` | `claude` (Claude Code CLI) \| `codex` (Codex CLI) \| `cursor` (Composer) \| `none`, or an ordered chain such as `"codex claude"` |
 | `CLAUDE_MODEL` | `sonnet` | `sonnet` / `opus` / `haiku` / full model id |
+| `CODEX_BIN` | `codex` | Codex CLI binary for the `codex` backend |
+| `CODEX_MODEL` | empty | empty = Codex's default model |
 | `DISABLE_CURSOR` | `0` | `1` = never use Cursor (a `cursor` fallback becomes `none`) |
 | `CURSOR_MODEL` | empty = latest `composer*` | |
 | `GEMINI_CLI` | `agy` | `gemini` = legacy Gemini CLI + API key |

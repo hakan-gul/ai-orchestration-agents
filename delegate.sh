@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
-# Route a coding task to a sub-agent: Gemini (agy) first, then the fallback backend (FALLBACK_BACKEND:
-# cursor = Cursor Composer | claude = Claude Code CLI, $CLAUDE_MODEL | none) when Gemini is out of quota
-# or fails, then ESCALATE to the orchestrator.
+# Route a coding task to a sub-agent: Gemini (agy) first, then the fallback chain (FALLBACK_BACKEND:
+# cursor = Cursor Composer | codex = OpenAI Codex CLI | claude = Claude Code CLI, $CLAUDE_MODEL | none)
+# when Gemini is out of quota or fails, then ESCALATE to the orchestrator.
 #
 # Usage: delegate.sh <simple|normal|complex|image> [-C DIR] [--test "CMD"] [--scope "LIST"] [--isolate [NAME]]
-#                    [--backend gemini|cursor|claude] [--context "review findings"] [other run-agent opts] "task"
+#                    [--backend gemini|cursor|codex|claude] [--context "review findings"] [other run-agent opts] "task"
 #   simple|normal|complex : gemini ($GEMINI_MODEL_<LEVEL>) -> fallback with failure context -> ESCALATE
 #                           gemini quota/auth/cooldown    -> fallback -> fallback retry    -> ESCALATE
 #                           fallback none                 -> gemini -> gemini retry        -> ESCALATE
+#   chain of 2+ backends  : after gemini, one attempt per backend in order (cooldown = skipped; quota/auth/cli
+#                           failure = next one, not counted); chain used up -> one retry on the last usable one;
+#                           max 3 counted attempts (gemini included) -> ESCALATE
 #   image                 : gemini only (no image tool elsewhere): gemini -> gemini retry -> ESCALATE
 #   complex               : adds a plan-first instruction
 #   --backend B           : start on B (skip Gemini) for a task you know Gemini handles badly
-#   FALLBACK_BACKEND      : cursor (default) | claude | none   (~/.config/ai-agents/env; DISABLE_CURSOR=1 = no cursor)
+#   FALLBACK_BACKEND      : cursor (default) | codex | claude | none, or an ordered list such as "codex claude"
+#                           (~/.config/ai-agents/env; DISABLE_CURSOR=1 = no cursor)
 #   --isolate [NAME]      : run in git worktree NAME (default: generated) — all attempts share it; apply with wt.sh
 # Exit: 0 success | 3 escalate to the orchestrator | 2 usage/infra error
 D="$(cd "$(dirname "$0")" && pwd)"
@@ -35,9 +39,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$TASK" ] || { echo "no task" >&2; exit 2; }
-case "$START_BACKEND" in gemini|cursor|claude) ;; *) echo "--backend must be gemini|cursor|claude" >&2; exit 2;; esac
+case "$START_BACKEND" in gemini|cursor|codex|claude) ;; *) echo "--backend must be gemini|cursor|codex|claude" >&2; exit 2;; esac
 if [ "$START_BACKEND" = cursor ] && [ "${DISABLE_CURSOR:-0}" = 1 ]; then
-  echo "=== Cursor is disabled (DISABLE_CURSOR=1) -> using ${FB/none/gemini} ==="; START_BACKEND="${FB/none/gemini}"; fi
+  START_BACKEND="${FB%% *}"; START_BACKEND="${START_BACKEND/none/gemini}"
+  echo "=== Cursor is disabled (DISABLE_CURSOR=1) -> using $START_BACKEND ==="; fi
 [ "$LEVEL" = image ] && START_BACKEND=gemini
 [ -n "$ISO" ] && ARGS+=(--isolate "$ISO")
 
@@ -68,7 +73,7 @@ gemini_ok() { backend_ok gemini; }
 cooldown_note() { local f="$STATE_DIR/${1:-gemini}-cooldown"
   printf '%s until %s' "$(cut -d' ' -f2- "$f" 2>/dev/null)" "$(date -d @"$(cut -d' ' -f1 "$f" 2>/dev/null)" +%H:%M 2>/dev/null)"; }
 
-N=0
+N=0; CHAINED=0
 attempt() {  # $1=backend $2=label, rest=extra opts ; sets OUT, RC, OC (outcome)
   N=$((N+1))
   local m=()
@@ -78,7 +83,8 @@ attempt() {  # $1=backend $2=label, rest=extra opts ; sets OUT, RC, OC (outcome)
   echo "$OUT"
   OC="$(echo "$OUT" | grep -m1 '^OUTCOME:' | cut -d' ' -f2)"
   if [ $RC -eq 2 ]; then
-    [ "$1" = gemini ] && { OC="${OC:-cli_failure}"; return 1; }   # gemini setup problem: use the fallback
+    # gemini setup problem: use the fallback; same inside a chain: move on to the next backend
+    { [ "$1" = gemini ] || [ $CHAINED = 1 ]; } && { OC="${OC:-cli_failure}"; return 1; }
     echo "=== INFRA ERROR ($1 unusable; fix setup: scripts/agents/doctor.sh) ==="; exit 2
   fi
   return $RC
@@ -89,7 +95,7 @@ ctx() { printf 'A previous sub-agent attempt did not finish the task (outcome: %
   [ "$OC" = scope_violation ] && echo "First revert/delete every file listed under OUT-OF-SCOPE (restore its previous content), then finish the task inside the allowed scope."
   [ "$OC" = test_failure ] && echo "Fix the root cause of every error listed under TESTS(wrapper); do not weaken or delete the verification."
   return 0; }
-gemini_down() { case "$OC" in quota|auth_failure|cli_failure) return 0;; esac; return 1; }
+infra_down() { case "$OC" in quota|auth_failure|cli_failure) return 0;; esac; return 1; }
 escalate() {
   echo "=== ESCALATE ($1): sub-agents failed; the orchestrator should take over. ==="
   [ -n "$ISO" ] && echo "WORKTREE: $ISO — inspect: scripts/agents/wt.sh diff $ISO --stat | discard: wt.sh discard $ISO" \
@@ -106,7 +112,7 @@ if [ "$LEVEL" = image ]; then
   brain_images() { find "${AGY_BRAIN_DIR:-$HOME/.gemini/antigravity-cli/brain}" -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) -newer "$IMG_T0" 2>/dev/null; }
   attempt gemini "image" && { rm -f "$IMG_T0"; done_ok; }
   A="$(brain_images)"; [ -n "$A" ] && { rm -f "$IMG_T0"; echo "IMAGE-ARTIFACTS (copy to the requested path):"; echo "$A"; done_ok; }
-  gemini_down && { rm -f "$IMG_T0"; escalate "gemini unavailable ($OC); cursor cannot generate images"; }
+  infra_down && { rm -f "$IMG_T0"; escalate "gemini unavailable ($OC); cursor cannot generate images"; }
   attempt gemini "image retry" --context "$(ctx)" && { rm -f "$IMG_T0"; done_ok; }
   A="$(brain_images)"; rm -f "$IMG_T0"
   [ -n "$A" ] && { echo "IMAGE-ARTIFACTS (copy to the requested path):"; echo "$A"; done_ok; }
@@ -117,12 +123,46 @@ fi
 if [ "$FB" = none ] && [ "$START_BACKEND" = gemini ]; then
   gemini_ok || escalate "gemini in cooldown ($(cooldown_note)) and no fallback backend"
   attempt gemini "$LEVEL" && done_ok
-  gemini_down && escalate "gemini unavailable ($OC) and no fallback backend (FALLBACK_BACKEND=${FALLBACK_BACKEND:-cursor}${DISABLE_CURSOR:+, DISABLE_CURSOR=$DISABLE_CURSOR})"
+  infra_down && escalate "gemini unavailable ($OC) and no fallback backend (FALLBACK_BACKEND=${FALLBACK_BACKEND:-cursor}${DISABLE_CURSOR:+, DISABLE_CURSOR=$DISABLE_CURSOR})"
   attempt gemini "$LEVEL retry" --context "$(ctx)" && done_ok
   escalate "gemini failed twice (no fallback backend); last outcome: $OC"
 fi
 
-# ---- code: gemini first, fallback backend second ----
+# ---- code: gemini first, then a chain of 2+ fallback backends ----
+CHAIN=(); [ "$FB" != none ] && read -ra CHAIN <<<"$FB"
+USE_CHAIN=0; [ ${#CHAIN[@]} -gt 1 ] && USE_CHAIN=1
+if [ "$START_BACKEND" != gemini ] && [ $USE_CHAIN = 1 ]; then
+  if in_chain "$START_BACKEND"; then   # start there and walk the rest of the chain
+    while [ "${CHAIN[0]}" != "$START_BACKEND" ]; do CHAIN=("${CHAIN[@]:1}"); done
+  else USE_CHAIN=0; fi
+fi
+if [ $USE_CHAIN = 1 ]; then
+  TRIES=0; PREV=""; LAST=""   # counted attempts, context for the next one, last backend that really ran
+  remember() {  # an infra report must not replace the report of a real attempt
+    if ! infra_down; then TRIES=$((TRIES+1)); PREV="$(ctx)"; elif [ $TRIES = 0 ]; then PREV="$(ctx)"; fi; }
+  try() {  # $1=backend $2=label
+    local c=(); [ -n "$PREV" ] && c=(--context "$PREV")
+    attempt "$1" "$2" "${c[@]}" && done_ok
+    remember
+  }
+  if [ "$START_BACKEND" = gemini ]; then
+    if gemini_ok; then
+      attempt gemini "$LEVEL" && done_ok
+      remember
+    else echo "=== gemini in cooldown ($(cooldown_note)) -> ${CHAIN[0]} ==="; fi
+  fi
+  CHAINED=1
+  for B in "${CHAIN[@]}"; do
+    [ $TRIES -lt 3 ] || break
+    backend_ok "$B" || { echo "=== $B in cooldown ($(cooldown_note "$B")) -> skipped ==="; continue; }
+    if [ $TRIES = 0 ]; then try "$B" "$LEVEL via $B"; else try "$B" "escalated to $B"; fi
+    if infra_down; then echo "=== $B unavailable ($OC) ==="; else LAST="$B"; fi
+  done
+  [ $TRIES -lt 3 ] && [ -n "$LAST" ] && backend_ok "$LAST" && try "$LAST" "$LAST retry"
+  escalate "fallback chain exhausted; last outcome: ${OC:-none (all backends in cooldown)}"
+fi
+
+# ---- code: gemini first, single fallback backend second ----
 fallback() {  # $1=backend $2=label, rest=opts ; escalate at once when the fallback is out of quota
   backend_ok "$1" || escalate "$1 in cooldown ($(cooldown_note "$1"))"
   attempt "$@" && done_ok
@@ -131,7 +171,7 @@ fallback() {  # $1=backend $2=label, rest=opts ; escalate at once when the fallb
 }
 if [ "$START_BACKEND" = gemini ] && gemini_ok; then
   attempt gemini "$LEVEL" && done_ok
-  if gemini_down; then
+  if infra_down; then
     echo "=== gemini unavailable ($OC) -> $FB ==="
     fallback "$FB" "$LEVEL via $FB" --context "$(ctx)"
     fallback "$FB" "$FB retry" --context "$(ctx)"

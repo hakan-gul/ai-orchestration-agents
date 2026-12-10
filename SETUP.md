@@ -76,10 +76,24 @@ mkdir -p /tmp/ai-smoke && cd /tmp/ai-smoke && printf 'module.exports=(a,b)=>a-b\
 
 Expect `OUTCOME: success`. To test the Sonnet path directly: `~/.ai-agents/claude.sh -C /tmp/ai-smoke "…"`.
 
+## Optional: Codex as an additional fallback
+
+Only if the user wants it. Install the [Codex CLI](https://github.com/openai/codex) (ask before a global install),
+let the user run `codex login`, then set the chain in `~/.config/ai-agents/env` (keep the quotes):
+
+```bash
+FALLBACK_BACKEND="codex claude"     # Gemini -> Codex -> Sonnet (also valid: codex,claude | codex)
+#CODEX_BIN=/path/to/codex           # only if `codex` is not on PATH
+#CODEX_MODEL=                       # empty = Codex's default model
+```
+
+`doctor.sh` then reports Codex's install and login state. `~/.ai-agents/codex.sh -C <dir> "…"` runs it directly.
+Re-running `install.sh --fallback …` overwrites the chain.
+
 ## 6. Tell the user
 
 One short report: which steps passed, what is blocked (missing login, missing sudo, …), and where the
-settings are (`~/.config/ai-agents/env`: `FALLBACK_BACKEND`, `CLAUDE_MODEL`, `DISABLE_CURSOR`,
+settings are (`~/.config/ai-agents/env`: `FALLBACK_BACKEND`, `CLAUDE_MODEL`, `CODEX_BIN`, `CODEX_MODEL`, `DISABLE_CURSOR`,
 `GEMINI_MODEL_*`). Updating later is the same as installing: `cd ~/ai-agents-src && git pull && ./install.sh
 --fallback claude --claude-global`.
 
