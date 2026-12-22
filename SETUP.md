@@ -14,7 +14,9 @@ image tasks: Gemini only        Cursor: not used (DISABLE_CURSOR=1)
 ## 1. Platform and dependencies
 
 - Linux or WSL2: fine. macOS: `brew install bash coreutils findutils gnu-sed flock rsync python3`.
-  Native Windows (PowerShell): stop and tell the user to use WSL2 (see docs/GUIDE.md §3).
+  Native Windows: the wrappers need WSL2 (see docs/GUIDE.md §3). Tell the user, and offer the shared rules and
+  skills alone: clone the repo (step 2) and run `bash claude/sync.sh` in Git Bash. If `~/ai-agents/agents` already exists,
+  that is the user's own Windows port: leave it as it is.
 - Check: `bash --version` (≥ 4), `git`, `python3`, `rsync`, `flock`. Install what is missing with the
   system package manager (ask the user before using sudo).
 
@@ -59,6 +61,14 @@ grep -q '^DISABLE_CURSOR=' ~/.config/ai-agents/env || echo 'DISABLE_CURSOR=1' >>
   paste `sed "s#{{AGENTS_HOME}}#$HOME/.ai-agents#g" ~/.ai-agents/templates/RULES.md` into Cursor → Settings
   → Rules → User Rules.
 
+Then add the general working rules and skills (`agent-automation`, `task-brief`) for Claude Code:
+
+```bash
+bash ~/ai-agents-src/claude/sync.sh
+```
+
+It refreshes its own marked block in `~/.claude/CLAUDE.md`, copies the skills to `~/.claude/skills/` and backs up what it changes.
+
 ## 5. Verify
 
 ```bash
@@ -95,7 +105,7 @@ Re-running `install.sh --fallback …` overwrites the chain.
 One short report: which steps passed, what is blocked (missing login, missing sudo, …), and where the
 settings are (`~/.config/ai-agents/env`: `FALLBACK_BACKEND`, `CLAUDE_MODEL`, `CODEX_BIN`, `CODEX_MODEL`, `DISABLE_CURSOR`,
 `GEMINI_MODEL_*`). Updating later is the same as installing: `cd ~/ai-agents-src && git pull && ./install.sh
---fallback claude --claude-global`.
+--fallback claude --claude-global && bash claude/sync.sh`.
 
 ## Notes
 

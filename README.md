@@ -70,6 +70,16 @@ $A/diff.sh last --stat
 
 Exit codes: `0` success · `3` escalate (the orchestrator takes over) · `2` setup/auth problem (`doctor.sh`).
 
+## Shared Claude Code rules and skills
+
+`claude/` holds general working rules and skills that do not depend on the wrappers. On each machine:
+
+```bash
+git pull && bash claude/sync.sh
+```
+
+This refreshes a marked block in `~/.claude/CLAUDE.md` and copies the skills to `~/.claude/skills/`. It also runs in native Windows Git Bash.
+
 ## Documentation
 
 **[docs/GUIDE.md](docs/GUIDE.md)** is the full guide. It covers architecture and design decisions, installation (Linux, macOS, Windows/WSL2), Cursor and Claude Code setup, the task contract template, the outcome reference, configuration and troubleshooting.
